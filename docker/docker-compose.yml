@@ -1,0 +1,91 @@
+# TiTechERP — containerized stack (based on official frappe_docker)
+# Usage:  docker compose up -d   →  http://localhost:8080
+# First boot takes a few minutes (DB migration + app install).
+
+x-custom: &frappe
+  image: frappe/erpnext:v15
+  restart: unless-stopped
+  volumes:
+    - sites:/home/frappe/frappe-bench/sites
+
+services:
+  mariadb:
+    image: mariadb:10.6
+    restart: unless-stopped
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-character-set-client-handshake
+      - --skip-innodb-read-only-compressed
+    environment:
+      MARIADB_ROOT_PASSWORD: ChangeMe_1234
+    volumes:
+      - mariadb-data:/var/lib/mysql
+
+  redis-cache:
+    image: redis:6.2-alpine
+    restart: unless-stopped
+
+  redis-queue:
+    image: redis:6.2-alpine
+    restart: unless-stopped
+    volumes:
+      - redis-queue-data:/data
+
+  backend:
+    <<: *frappe
+    environment:
+      DB_HOST: mariadb
+      REDIS_URL: redis://redis-cache:6379
+      SOCKETIO_PORT: "9000"
+
+  frontend:
+    image: frappe/erpnext:v15
+    restart: unless-stopped
+    command: nginx-entrypoint.sh
+    environment:
+      BACKEND: backend:8000
+      FRAPPE_SITE_NAME_HEADER: tittech.local
+      SOCKETIO: websocket:9000
+      UPSTREAM_REAL_IP_HEADER: X-Forwarded-For
+    ports:
+      - "8080:8080"
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+
+  websocket:
+    <<: *frappe
+    command: node socketio.js
+
+  scheduler:
+    <<: *frappe
+    command: bench schedule
+
+  create-site:
+    <<: *frappe
+    restart: "no"
+    depends_on:
+      - backend
+    entrypoint: >
+      bash -c
+      "wait-for-it -t 120 mariadb:3306;
+      wait-for-it -t 120 redis-cache:6379;
+      wait-for-it -t 120 redis-queue:6379;
+      export start=`date +%s`;
+      until
+        curl -s -o /dev/null -w '' http://backend:8000/api/method/ping ||
+        [ \$((\`date +%s\`-start)) -gt 60 ]; do sleep 5; done;
+      bench new-site tittech.local
+        --no-mariadb-socket
+        --mariadb-root-password ChangeMe_1234
+        --admin-password ChangeMe_1234
+        --install-app erpnext
+        --set-default;
+      bench --site tittech.local set-config developer_mode 1"
+    volumes:
+      - sites:/home/frappe/frappe-bench/sites
+
+volumes:
+  mariadb-data:
+  redis-queue-data:
+  sites:
